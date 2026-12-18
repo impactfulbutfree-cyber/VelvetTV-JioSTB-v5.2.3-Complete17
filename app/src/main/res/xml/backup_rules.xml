@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="sharedpref" path="auratv_prefs.xml" />
+    <exclude domain="sharedpref" path="auratv_boot_state.xml" />
+    <exclude domain="file" path="last_crash.txt" />
+    <exclude domain="file" path="auratv_backup.json" />
+    <exclude domain="file" path="auratv_backup.json.tmp" />
+    <exclude domain="file" path="backup_tmp/" />
+    <exclude domain="file" path="custom_wallpapers/" />
+    <exclude domain="file" path="custom_banners/" />
+</full-backup-content>

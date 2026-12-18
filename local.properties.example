@@ -1,0 +1,17 @@
+# Copy this file to local.properties (never commit local.properties to git).
+# Point sdk.dir to your Android SDK installation.
+sdk.dir=/path/to/Android/Sdk
+
+# Permanent release signing keystore (REQUIRED so future OTA / sideloaded APKs upgrade cleanly without wiping settings)
+KEYSTORE_FILE=/path/to/your-permanent-release.jks
+KEYSTORE_PASSWORD=your_keystore_password
+KEY_ALIAS=velvettv
+KEY_PASSWORD=your_key_password
+
+# Optional: Set true to make Gradle fail instead of falling back to debug keystore if signing vars are missing
+# requireReleaseSigning=true
+
+# Optional: GitHub Releases OTA updates
+UPDATE_REPO_OWNER=your_github_username
+UPDATE_REPO_NAME=VelvetTV
+

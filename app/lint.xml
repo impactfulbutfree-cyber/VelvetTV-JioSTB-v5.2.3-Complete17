@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- AuraTVLauncher builds its TV UI programmatically in Kotlin with dynamic runtime strings -->
+    <issue id="SetTextI18n" severity="ignore" />
+
+    <!-- minSdk 24 guarantees android.media.ExifInterface(InputStream) natively without extra APK size -->
+    <issue id="ExifInterface" severity="ignore" />
+
+    <!-- Android TV requires a single 320x180 banner asset in drawable-xhdpi/tv_banner.png -->
+    <issue id="IconMissingDensityFolder" severity="ignore" />
+
+    <!-- Android TV launcher icons are intentionally full-bleed square tiles -->
+    <issue id="IconLauncherShape" severity="ignore" />
+</lint>

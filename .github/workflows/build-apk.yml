@@ -1,0 +1,173 @@
+name: Build VelvetTV Jio STB APKs
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Extract App Version
+        id: version
+        run: |
+          VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          SHORT_VER=$(echo "$VER" | cut -d'-' -f1)
+          echo "full=$VER" >> "$GITHUB_OUTPUT"
+          echo "short=$SHORT_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Run Unit Tests & Lint (Both Flavors)
+        env:
+          UPDATE_REPO_OWNER: ${{ github.repository_owner }}
+          UPDATE_REPO_NAME: ${{ github.event.repository.name }}
+        run: chmod +x gradlew && ./gradlew testStandardDebugUnitTest testStbOverrideDebugUnitTest lintStandardDebug lintStbOverrideDebug --no-daemon
+
+      - name: Upload Test & Lint Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-and-lint-reports-v${{ steps.version.outputs.full }}
+          path: |
+            app/build/test-results/testStandardDebugUnitTest/*.xml
+            app/build/test-results/testStbOverrideDebugUnitTest/*.xml
+            app/build/reports/tests/testStandardDebugUnitTest/
+            app/build/reports/tests/testStbOverrideDebugUnitTest/
+            app/build/reports/lint-results-standardDebug.html
+            app/build/reports/lint-results-standardDebug.xml
+            app/build/reports/lint-results-stbOverrideDebug.html
+            app/build/reports/lint-results-stbOverrideDebug.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Prepare signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+          IS_TAG_RELEASE: ${{ startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            if [ -z "$SECRET_KS_PASS" ] || [ -z "$SECRET_KEY_PASS" ]; then
+              echo "::error::KEYSTORE_PASSWORD and KEY_PASSWORD secrets must be set when KEYSTORE_BASE64 is provided."
+              exit 1
+            fi
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > release.keystore
+            echo "KEYSTORE_FILE=$PWD/release.keystore" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$SECRET_KS_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${SECRET_KEY_ALIAS:-auratv}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$SECRET_KEY_PASS" >> "$GITHUB_ENV"
+          elif [ "$IS_TAG_RELEASE" = "true" ]; then
+            echo "::error::KEYSTORE_BASE64 secret is missing on a tagged release ($GITHUB_REF). Aborting to prevent mismatched ephemeral signing keys from breaking in-place user upgrades."
+            exit 1
+          else
+            echo "::warning::KEYSTORE_BASE64 secret is not set — generating a one-time ephemeral keystore. Save your own .jks as KEYSTORE_BASE64 in GitHub Secrets so future APK updates install without uninstalling and wiping settings."
+            RANDOM_PASS="$(openssl rand -hex 16)"
+            EPHEMERAL_PASS="${SECRET_KS_PASS:-$RANDOM_PASS}"
+            EPHEMERAL_KEY_PASS="${SECRET_KEY_PASS:-$EPHEMERAL_PASS}"
+            EPHEMERAL_ALIAS="${SECRET_KEY_ALIAS:-auratv}"
+            echo "::add-mask::$EPHEMERAL_PASS"
+            echo "::add-mask::$EPHEMERAL_KEY_PASS"
+            keytool -genkeypair -v \
+              -keystore release.keystore \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias "$EPHEMERAL_ALIAS" \
+              -storepass "$EPHEMERAL_PASS" \
+              -keypass "$EPHEMERAL_KEY_PASS" \
+              -dname "CN=VelvetTV, OU=Launcher, O=VelvetTV, L=Studio, S=TV, C=IN"
+            echo "KEYSTORE_FILE=$PWD/release.keystore" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$EPHEMERAL_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$EPHEMERAL_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$EPHEMERAL_KEY_PASS" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Signed Release APKs (PlayProtectSafe & JioSTB-HomeOverride)
+        env:
+          UPDATE_REPO_OWNER: ${{ github.repository_owner }}
+          UPDATE_REPO_NAME: ${{ github.event.repository.name }}
+        run: ./gradlew assembleStandardRelease assembleStbOverrideRelease -PrequireReleaseSigning=true --no-daemon
+
+      - name: Verify Merged Manifest Gates (Play Protect Safe + Jio STB Override)
+        run: |
+          STD_MANIFEST=$(find app/build/intermediates/merged_manifest app/build/intermediates/merged_manifests -path '*standardRelease*' -name 'AndroidManifest.xml' 2>/dev/null | head -n1)
+          if [ -z "$STD_MANIFEST" ] || [ ! -f "$STD_MANIFEST" ]; then
+            echo "::error::Could not locate merged standardRelease AndroidManifest.xml"
+            exit 1
+          fi
+          echo "Auditing PlayProtectSafe release manifest: $STD_MANIFEST"
+          if grep -Eq 'BIND_ACCESSIBILITY_SERVICE|AuraHomeAccessibilityService|BIND_NOTIFICATION_LISTENER_SERVICE|READ_SMS|RECEIVE_SMS' "$STD_MANIFEST"; then
+            echo "::error::PlayProtectSafe merged manifest contains a Play Protect Enhanced Fraud Protection trigger permission or service!"
+            exit 1
+          fi
+          echo "PlayProtectSafe manifest gate PASSED."
+
+          STB_MANIFEST=$(find app/build/intermediates/merged_manifest app/build/intermediates/merged_manifests -path '*stbOverrideRelease*' -name 'AndroidManifest.xml' 2>/dev/null | head -n1)
+          if [ -z "$STB_MANIFEST" ] || [ ! -f "$STB_MANIFEST" ]; then
+            echo "::error::Could not locate merged stbOverrideRelease AndroidManifest.xml"
+            exit 1
+          fi
+          echo "Auditing JioSTB-HomeOverride release manifest: $STB_MANIFEST"
+          if ! grep -q 'AuraHomeAccessibilityService' "$STB_MANIFEST"; then
+            echo "::error::stbOverrideRelease merged manifest is missing AuraHomeAccessibilityService!"
+            exit 1
+          fi
+          echo "JioSTB-HomeOverride manifest gate PASSED."
+
+      - name: Rename APK Artifacts, Generate & Verify SHA-256 Checksums
+        env:
+          SHORT_VER: ${{ steps.version.outputs.short }}
+        run: |
+          SAFE_APK="VelvetTV-v${SHORT_VER}-PlayProtectSafe.apk"
+          STB_APK="VelvetTV-v${SHORT_VER}-JioSTB-HomeOverride.apk"
+          cp app/build/outputs/apk/standard/release/app-standard-release.apk "$SAFE_APK"
+          cp app/build/outputs/apk/stbOverride/release/app-stbOverride-release.apk "$STB_APK"
+          sha256sum "$SAFE_APK" > "${SAFE_APK}.sha256"
+          sha256sum "$STB_APK" > "${STB_APK}.sha256"
+          sha256sum -c "${SAFE_APK}.sha256"
+          sha256sum -c "${STB_APK}.sha256"
+
+      - name: Upload Release APKs & Checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: VelvetTV-v${{ steps.version.outputs.full }}
+          path: |
+            VelvetTV-v*-PlayProtectSafe.apk
+            VelvetTV-v*-PlayProtectSafe.apk.sha256
+            VelvetTV-v*-JioSTB-HomeOverride.apk
+            VelvetTV-v*-JioSTB-HomeOverride.apk.sha256
+            app/build/outputs/mapping/standardRelease/mapping.txt
+            app/build/outputs/mapping/stbOverrideRelease/mapping.txt
+          retention-days: 30
+
+      - name: Publish GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            VelvetTV-v*-PlayProtectSafe.apk
+            VelvetTV-v*-PlayProtectSafe.apk.sha256
+            VelvetTV-v*-JioSTB-HomeOverride.apk
+            VelvetTV-v*-JioSTB-HomeOverride.apk.sha256
